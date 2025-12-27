@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Gemini Particle System: Thumbs Up Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050505; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        
+        /* Webcam Preview */
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 160px;
+            height: 120px;
+            border: 2px solid #ffffff33;
+            border-radius: 10px;
+            overflow: hidden;
+            z-index: 10;
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+
+        /* UI Overlay */
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            pointer-events: none;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 20px;
+            border-radius: 12px;
+            backdrop-filter: blur(5px);
+            border: 1px solid #ffffff22;
+            min-width: 280px;
+        }
+        h1 { margin: 0 0 10px 0; font-size: 1.2rem; letter-spacing: 1px; text-transform: uppercase; color: #fff; }
+        
+        .badge {
+            display: inline-block;
+            padding: 5px 10px;
+            border-radius: 4px;
+            font-size: 0.8rem;
+            font-weight: bold;
+            margin-bottom: 15px;
+            text-transform: uppercase;
+        }
+        .mode-normal { background: #444; color: #ddd; border: 1px solid #666; }
+        .mode-animal { background: #ffcc00; color: #000; box-shadow: 0 0 15px #ffcc0088; border: 1px solid #ffaa00; }
+
+        .control-list { display: flex; flex-direction: column; gap: 8px; }
+        .control-item { font-size: 0.9rem; opacity: 0.9; display: flex; align-items: center; gap: 10px; }
+        .icon { width: 24px; text-align: center; font-size: 1.1rem; }
+        
+        #shape-display {
+            margin-top: 15px;
+            padding-top: 10px;
+            border-top: 1px solid #ffffff33;
+            font-size: 1.2rem;
+            font-weight: bold;
+            text-align: center;
+            color: #fff;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "@mediapipe/hands": "https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js",
+                "@mediapipe/camera_utils": "https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>Gemini Particles</h1>
+        <div id="mode-badge" class="badge mode-normal">Normal Mode</div>
+
+        <div id="controls-normal" class="control-list">
+            <div class="control-item"><span class="icon">🖐</span> <span><b>Move:</b> Rotate & Color</span></div>
+            <div class="control-item"><span class="icon">👌</span> <span><b>Pinch:</b> Next Shape</span></div>
+            <div class="control-item"><span class="icon">🖖</span> <span><b>4 Fingers:</b> Animal Mode</span></div>
+        </div>
+
+        <div id="controls-animal" class="control-list" style="display:none;">
+            <div class="control-item"><span class="icon">👍</span> <span><b>Thumb Up:</b> Next Pokémon</span></div>
+            <div class="control-item"><span class="icon">👊</span> <span><b>Fist:</b> Back to Normal</span></div>
+        </div>
+
+        <div id="shape-display">Sphere</div>
+    </div>
+
+    <div id="video-container">
+        <video id="input-video" autoplay playsinline></video>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- Configuration ---
+        const PARTICLE_COUNT = 15000;
+        const PARTICLE_SIZE = 0.05;
+        
+        // --- Globals ---
+        let scene, camera, renderer, particles, geometry, material;
+        let time = 0;
+        let isAnimalMode = false;
+        let handPresent = false;
+        let handX = 0.5, handY = 0.5;
+        
+        // Debounce Timer
+        let lastGestureTime = 0;
+
+        // Shape Data
+        const SHAPES_NORMAL = ['Sphere', 'Heart', 'Saturn', 'Flower', 'Fireworks'];
+        const SHAPES_ANIMAL = ['Pikachu', 'Charizard', 'Lugia', 'Rayquaza', 'Dialga', 'Arceus'];
+        
+        let normalTargets = [];
+        let animalTargets = [];
+        let currentShapeIndex = 0;
+
+        init();
+        initMediaPipe();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.02);
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 100);
+            camera.position.z = 8;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(PARTICLE_COUNT * 3);
+            const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+            // Generate Shapes
+            normalTargets = [
+                calculateSphere(), calculateHeart(), calculateSaturn(), calculateFlower(), calculateFireworks()
+            ];
+            animalTargets = [
+                calculatePikachu(), calculateCharizard(), calculateLugia(), calculateRayquaza(), calculateDialga(), calculateArceus()
+            ];
+
+            // Initial positions
+            for(let i=0; i<PARTICLE_COUNT*3; i++) {
+                positions[i] = normalTargets[0][i];
+                colors[i] = 1.0;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const sprite = new THREE.TextureLoader().load('https://threejs.org/examples/textures/sprites/spark1.png');
+            material = new THREE.PointsMaterial({
+                size: PARTICLE_SIZE,
+                map: sprite,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        // --- MATH: Shapes ---
+        // (Same mathematical functions as previous versions)
+        function calculateSphere() {
+            const arr = new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                const r=2.5,t=Math.random()*Math.PI*2,p=Math.acos(2*Math.random()-1);
+                arr[i*3]=r*Math.sin(p)*Math.cos(t);arr[i*3+1]=r*Math.sin(p)*Math.sin(t);arr[i*3+2]=r*Math.cos(p);
+            } return arr;
+        }
+        function calculateHeart() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                const t=Math.random()*Math.PI*2,x=16*Math.pow(Math.sin(t),3),y=13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t);
+                arr[i*3]=x*0.15;arr[i*3+1]=y*0.15+1;arr[i*3+2]=(Math.random()-0.5)*2;
+            } return arr;
+        }
+        function calculateSaturn() {
+            const arr=new Float32Array(PARTICLE_COUNT*3), ringStart=Math.floor(PARTICLE_COUNT*0.4);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                if(i<ringStart){
+                    const r=2,t=Math.random()*Math.PI*2,p=Math.acos(2*Math.random()-1);
+                    arr[i*3]=r*Math.sin(p)*Math.cos(t);arr[i*3+1]=r*Math.sin(p)*Math.sin(t);arr[i*3+2]=r*Math.cos(p);
+                }else{
+                    const r=3+Math.random()*2.5,t=Math.random()*Math.PI*2;
+                    arr[i*3]=r*Math.cos(t);arr[i*3+1]=(Math.random()-0.5)*0.2;arr[i*3+2]=r*Math.sin(t);
+                }
+            } return arr;
+        }
+        function calculateFlower() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                const u=Math.random()*Math.PI*2,v=Math.random()*Math.PI,r=2+Math.cos(5*u)*Math.sin(3*v);
+                arr[i*3]=r*Math.sin(v)*Math.cos(u);arr[i*3+1]=r*Math.sin(v)*Math.sin(u);arr[i*3+2]=r*Math.cos(v);
+            } return arr;
+        }
+        function calculateFireworks() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){arr[i*3]=(Math.random()-0.5)*9;arr[i*3+1]=(Math.random()-0.5)*9;arr[i*3+2]=(Math.random()-0.5)*9;} return arr;
+        }
+
+        // --- MATH: Pokemon ---
+        function calculatePikachu() { 
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                const r=Math.random();
+                if(r<0.6){const t=Math.random()*6.28,p=Math.acos(2*Math.random()-1);arr[i*3]=1.5*Math.sin(p)*Math.cos(t);arr[i*3+1]=1.5*Math.sin(p)*Math.sin(t);arr[i*3+2]=1.5*Math.cos(p);}
+                else if(r<0.8){const s=Math.random()>.5?1:-1,h=Math.random()*1.5;arr[i*3]=s*(.5+h*.5);arr[i*3+1]=1.2+h;arr[i*3+2]=0;}
+                else{const t=Math.random()*3;arr[i*3]=1.2+t;arr[i*3+1]=Math.sin(t*10)*.5+t;arr[i*3+2]=0;}
+            } return arr;
+        }
+        function calculateCharizard() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                const r=Math.random();
+                if(r<0.5){const t=Math.random()*6.28,p=Math.acos(2*Math.random()-1);arr[i*3]=1.2*Math.sin(p)*Math.cos(t);arr[i*3+1]=1.5*Math.sin(p)*Math.sin(t)-0.5;arr[i*3+2]=1.2*Math.cos(p);}
+                else{const s=Math.random()>.5?1:-1,u=Math.random(),v=Math.random();arr[i*3]=s*(.5+u*3.5);arr[i*3+1]=v*2.5;arr[i*3+2]=-.5+(u*u);}
+            } return arr;
+        }
+        function calculateLugia() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){const u=(Math.random()-.5)*9,v=(Math.random()-.5)*2;arr[i*3]=u;arr[i*3+1]=v+Math.cos(u*.5)*1.5;arr[i*3+2]=Math.sin(u)*.5;} return arr;
+        }
+        function calculateRayquaza() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){const t=Math.random()*12,r=0.7,th=Math.random()*6.28;arr[i*3]=Math.sin(t)*2.5+r*Math.cos(th);arr[i*3+1]=(t-3)*1.5+r*Math.sin(th);arr[i*3+2]=Math.cos(t)*2.5;} return arr;
+        }
+        function calculateDialga() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                if(Math.random()<.5){arr[i*3]=(Math.random()-.5)*2.5;arr[i*3+1]=(Math.random()-.5)*2;arr[i*3+2]=(Math.random()-.5)*3.5;}
+                else{const l=Math.floor(Math.random()*4),lx=(l<2?1:-1)*1.2,lz=(l%2===0?1:-1)*1.8;arr[i*3]=lx+(Math.random()-.5)*.5;arr[i*3+1]=-2-Math.random()*2;arr[i*3+2]=lz+(Math.random()-.5)*.5;}
+            } return arr;
+        }
+        function calculateArceus() {
+            const arr=new Float32Array(PARTICLE_COUNT*3);
+            for(let i=0;i<PARTICLE_COUNT;i++){
+                if(Math.random()<.4){const t=Math.random()*6.28,r=3;arr[i*3]=r*Math.cos(t);arr[i*3+1]=r*Math.sin(t);arr[i*3+2]=0;}
+                else{arr[i*3]=(Math.random()-.5)*1.5;arr[i*3+1]=(Math.random()-.5)*2.5;arr[i*3+2]=(Math.random()-.5)*1.5;}
+            } return arr;
+        }
+
+        // --- Logic ---
+
+        function nextShape() {
+            if(isAnimalMode) {
+                currentShapeIndex = (currentShapeIndex + 1) % SHAPES_ANIMAL.length;
+                document.getElementById('shape-display').innerText = SHAPES_ANIMAL[currentShapeIndex];
+            } else {
+                currentShapeIndex = (currentShapeIndex + 1) % SHAPES_NORMAL.length;
+                document.getElementById('shape-display').innerText = SHAPES_NORMAL[currentShapeIndex];
+            }
+        }
+
+        function toggleMode(toAnimal) {
+            isAnimalMode = toAnimal;
+            currentShapeIndex = 0;
+            const badge = document.getElementById('mode-badge');
+            const cNorm = document.getElementById('controls-normal');
+            const cAnim = document.getElementById('controls-animal');
+            const shapeTxt = document.getElementById('shape-display');
+
+            if(isAnimalMode) {
+                badge.innerText = "ANIMAL MODE (POKÉMON)";
+                badge.className = "badge mode-animal";
+                cNorm.style.display = "none";
+                cAnim.style.display = "flex";
+                shapeTxt.innerText = SHAPES_ANIMAL[0];
+            } else {
+                badge.innerText = "NORMAL MODE";
+                badge.className = "badge mode-normal";
+                cNorm.style.display = "flex";
+                cAnim.style.display = "none";
+                shapeTxt.innerText = SHAPES_NORMAL[0];
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.01;
+
+            const positions = geometry.attributes.position.array;
+            const colors = geometry.attributes.color.array;
+            
+            const target = isAnimalMode ? animalTargets[currentShapeIndex] : normalTargets[currentShapeIndex];
+            const shapeName = isAnimalMode ? SHAPES_ANIMAL[currentShapeIndex] : SHAPES_NORMAL[currentShapeIndex];
+            const colorHelper = new THREE.Color();
+            
+            for(let i=0; i<PARTICLE_COUNT; i++){
+                const ix=i*3; const iy=i*3+1; const iz=i*3+2;
+                positions[ix] += (target[ix] - positions[ix]) * 0.05;
+                positions[iy] += (target[iy] - positions[iy]) * 0.05;
+                positions[iz] += (target[iz] - positions[iz]) * 0.05;
+
+                let hue=0, sat=0.8, light=0.6;
+                if(isAnimalMode) {
+                    if(shapeName==='Pikachu') hue=0.15;
+                    else if(shapeName==='Charizard') hue=0.03;
+                    else if(shapeName==='Lugia') { hue=0.6; light=0.9; }
+                    else if(shapeName==='Rayquaza') hue=0.35;
+                    else if(shapeName==='Dialga') hue=0.62;
+                    else if(shapeName==='Arceus') { hue=0.12; light=0.9; }
+                } else {
+                    hue = (time*0.1 + i*0.0001) % 1;
+                }
+                colorHelper.setHSL(hue, sat, light);
+                colors[ix]=colorHelper.r; colors[iy]=colorHelper.g; colors[iz]=colorHelper.b;
+            }
+
+            geometry.attributes.position.needsUpdate = true;
+            geometry.attributes.color.needsUpdate = true;
+
+            if(handPresent && !isAnimalMode) {
+                particles.rotation.y = (handX - 0.5) * 3;
+                particles.rotation.x = (handY - 0.5) * 3;
+            } else {
+                particles.rotation.y += 0.002;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // --- MediaPipe Hand Tracking ---
+
+        function initMediaPipe() {
+            const videoElement = document.getElementById('input-video');
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(onHandsResults);
+            
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 320, height: 240
+            });
+            cameraUtils.start();
+        }
+
+        function onHandsResults(results) {
+            if(results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handPresent = true;
+                const lm = results.multiHandLandmarks[0];
+                const now = Date.now();
+                
+                handX = 1.0 - lm[9].x; handY = lm[9].y;
+
+                if(now - lastGestureTime < 800) return; // Debounce
+
+                // 1. Gesture Recognition Logic
+                const wrist = lm[0];
+                // Helper: Is finger extended far from wrist?
+                const isExt = (tip) => Math.hypot(tip.x-wrist.x, tip.y-wrist.y) > 0.25;
+                
+                const thumbUp = isExt(lm[4]);
+                const indexUp = isExt(lm[8]);
+                const midUp = isExt(lm[12]);
+                const ringUp = isExt(lm[16]);
+                const pinkyUp = isExt(lm[20]);
+
+                if (isAnimalMode) {
+                    // EXIT CHECK: Fist (All fingers down)
+                    if (!thumbUp && !indexUp && !midUp && !ringUp && !pinkyUp) {
+                        toggleMode(false);
+                        lastGestureTime = now;
+                    }
+                    // NEXT POKEMON CHECK: Thumbs Up (Thumb extended, others curled)
+                    else if (thumbUp && !indexUp && !midUp && !ringUp && !pinkyUp) {
+                        nextShape();
+                        lastGestureTime = now;
+                    }
+                } else {
+                    // ENTER ANIMAL MODE: 4 Fingers (Index -> Pinky up)
+                    if (indexUp && midUp && ringUp && pinkyUp) {
+                        toggleMode(true);
+                        lastGestureTime = now;
+                    } 
+                    // NEXT SHAPE: Pinch (Thumb & Index close)
+                    else {
+                        const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+                        if (pinchDist < 0.05) {
+                            nextShape();
+                            lastGestureTime = now;
+                        }
+                    }
+                }
+            } else {
+                handPresent = false;
+            }
+        }
+    </script>
+</body>
+</html>
+
+  
